@@ -14,7 +14,7 @@ def newcard():
 
 def patterns(mode):
     rows=[list(range(r*5,r*5+5)) for r in range(5)]; cols=[list(range(c,25,5)) for c in range(5)]
-    return {'linha':rows+cols+[[0,6,12,18,24],[4,8,12,16,20]],'cantos':[[0,4,20,24]],'cheia':[list(range(25))]}[mode]
+    return {'linha':rows+cols+[[0,6,12,18,24],[4,8,12,16,20]],'diagonal':[[0,6,12,18,24],[4,8,12,16,20]],'cantos':[[0,4,20,24]],'cheia':[list(range(25))]}[mode]
 def valid(card, drawn, marks, mode):
     return any(all(card[i]==0 or (card[i] in drawn and card[i] in marks) for i in p) for p in patterns(mode))
 def snapshot(r,p=None,host=False):
@@ -91,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
             if action=='create':
                 if len(ROOMS)>=100:return self.fail('Limite de salas atingido',503)
                 name=str(b.get('name','')).strip()[:60] or 'Bingo em família'; mode=b.get('mode','linha')
-                if mode not in ('linha','cantos','cheia'):return self.fail('Modalidade inválida')
+                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
                 while True:
                     code=''.join(RNG.choices('ABCDEFGHJKLMNPQRSTUVWXYZ23456789',k=6))
                     if code not in ROOMS:break
@@ -102,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
             self._changed=r['code'];self._before=copy.deepcopy(r)
             if action=='join':
                 if key in r['players']:return self.reply(200,{'key':key,'state':snapshot(r,r['players'][key])})
-                if r['status']!='waiting':return self.fail('Aguarde a próxima rodada para entrar.')
+                if r['status']!='waiting' and not (r['status']=='playing' and not r['drawn']):return self.fail('Aguarde a próxima rodada para entrar.')
                 if len(r['players'])>=200:return self.fail('Sala cheia.')
                 name=str(b.get('name','')).strip()[:40]
                 if not name:return self.fail('Informe seu nome.')
@@ -127,10 +127,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,snapshot(r,p))
             if not host:return self.fail('Somente o apresentador pode executar essa ação.',403)
             if action=='start':
-                if r['status']!='waiting' or not r['players']:return self.fail('Aguarde pelo menos um participante.')
+                if r['status']!='waiting':return self.fail('A rodada já foi iniciada ou encerrada.')
+                mode=b.get('mode',r['mode'])
+                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
+                r['mode']=mode
                 r['status']='playing'
+            elif action=='mode':
+                if r['status']!='waiting':return self.fail('Altere a modalidade antes de iniciar a rodada.')
+                mode=b.get('mode')
+                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
+                r['mode']=mode
+            elif action=='finish':
+                if r['status'] not in ('playing','checking'):return self.fail('Não há rodada em andamento.')
+                r['status']='finished';r['claims']=[]
             elif action=='draw':
                 if r['status']!='playing':return self.fail('Sorteio pausado ou encerrado.')
+                if not r['players']:return self.fail('Aguarde pelo menos um participante para sortear.')
                 remaining=list(set(range(1,76))-set(r['drawn']))
                 if not remaining:return self.fail('Todas as bolas já foram sorteadas.')
                 r['drawn'].append(RNG.choice(remaining))
@@ -144,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 r['claims']=[];r['status']='playing'
             elif action=='reset':
                 mode=b.get('mode',r['mode'])
-                if mode not in ('linha','cantos','cheia'):return self.fail('Modalidade inválida')
+                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
                 r.update(mode=mode,status='waiting',drawn=[],claims=[],winner=None,round=r['round']+1)
                 used=set()
                 for p in r['players'].values():
