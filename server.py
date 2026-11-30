@@ -1,7 +1,7 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
-import json, secrets, threading, socket, os, re, io, copy, logging
+import json, secrets, threading, socket, os, re, io, copy, logging, time
 from storage import Store
 STORE=None
 from random import SystemRandom
@@ -19,7 +19,7 @@ def patterns(mode):
 def valid(card, drawn, marks, mode):
     return any(all(card[i]==0 or (card[i] in drawn and card[i] in marks) for i in p) for p in patterns(mode))
 def snapshot(r,p=None,host=False):
-    s={k:r[k] for k in ('code','name','mode','status','drawn','round','winner')};s['stage_results']=copy.deepcopy(r.get('stage_results',[]));s['stage']=STAGES.index(r['mode'])+1 if r['mode'] in STAGES else 1;s['count']=len(r['players']);s['claims']=[{'name':c['name'],'id':c['id']} for c in r['claims']];
+    s={k:r[k] for k in ('code','name','mode','status','drawn','round','winner')};s['bingo_alert']=copy.deepcopy(r.get('bingo_alert'));s['stage_results']=copy.deepcopy(r.get('stage_results',[]));s['stage']=STAGES.index(r['mode'])+1 if r['mode'] in STAGES else 1;s['count']=len(r['players']);s['claims']=[{'name':c['name'],'id':c['id']} for c in r['claims']];
     if p: s['player']={'name':p['name'],'id':p['id'],'card':p['card'],'marks':p['marks']}
     if host: s['players']=[{'name':p['name'],'id':p['id']} for p in r['players'].values()]
     return s
@@ -123,7 +123,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     if b.get('mode')!=r['mode']:return self.fail('A etapa mudou; confira a modalidade atual.')
                     if not valid(p['card'],r['drawn'],p['marks'],r['mode']):return self.fail('Ainda não há um padrão completo com números marcados.')
-                    if not any(c['id']==p['id'] for c in r['claims']):r['claims'].append({'id':p['id'],'name':p['name']})
+                    if not any(c['id']==p['id'] for c in r['claims']):
+                        r['claims'].append({'id':p['id'],'name':p['name']})
+                        r['bingo_alert']={'id':secrets.token_hex(12),'at':int(time.time()*1000),'name':p['name'],'round':r['round'],'mode':r['mode']}
                     r['status']='checking'
                 return self.reply(200,snapshot(r,p))
             if not host:return self.fail('Somente o apresentador pode executar essa ação.',403)
