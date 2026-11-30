@@ -6,6 +6,7 @@ from storage import Store
 STORE=None
 from random import SystemRandom
 RNG=SystemRandom(); LOCK=threading.RLock(); ROOMS={}; ROOT=Path(__file__).parent
+STAGES=('cantos','linha','cheia')
 
 def token(): return secrets.token_urlsafe(24)
 def newcard():
@@ -18,7 +19,7 @@ def patterns(mode):
 def valid(card, drawn, marks, mode):
     return any(all(card[i]==0 or (card[i] in drawn and card[i] in marks) for i in p) for p in patterns(mode))
 def snapshot(r,p=None,host=False):
-    s={k:r[k] for k in ('code','name','mode','status','drawn','round','winner')};s['count']=len(r['players']);s['claims']=[{'name':c['name'],'id':c['id']} for c in r['claims']];
+    s={k:r[k] for k in ('code','name','mode','status','drawn','round','winner')};s['stage_results']=copy.deepcopy(r.get('stage_results',[]));s['stage']=STAGES.index(r['mode'])+1 if r['mode'] in STAGES else 1;s['count']=len(r['players']);s['claims']=[{'name':c['name'],'id':c['id']} for c in r['claims']];
     if p: s['player']={'name':p['name'],'id':p['id'],'card':p['card'],'marks':p['marks']}
     if host: s['players']=[{'name':p['name'],'id':p['id']} for p in r['players'].values()]
     return s
@@ -90,12 +91,11 @@ class Handler(BaseHTTPRequestHandler):
             action=urlparse(self.path).path.removeprefix('/api/'); key=str(b.get('key',''))
             if action=='create':
                 if len(ROOMS)>=100:return self.fail('Limite de salas atingido',503)
-                name=str(b.get('name','')).strip()[:60] or 'Bingo em família'; mode=b.get('mode','linha')
-                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
+                name=str(b.get('name','')).strip()[:60] or 'Bingo em família'; mode='cantos'
                 while True:
                     code=''.join(RNG.choices('ABCDEFGHJKLMNPQRSTUVWXYZ23456789',k=6))
                     if code not in ROOMS:break
-                r={'code':code,'name':name,'mode':mode,'status':'waiting','drawn':[],'round':1,'winner':None,'claims':[],'players':{},'host':token()};self._changed=code;ROOMS[code]=r
+                r={'code':code,'name':name,'mode':mode,'status':'waiting','drawn':[],'round':1,'winner':None,'stage_results':[],'claims':[],'players':{},'host':token()};self._changed=code;ROOMS[code]=r
                 return self.reply(200,{'key':r['host'],'state':snapshot(r,host=True)})
             r=ROOMS.get(str(b.get('room','')).upper())
             if not r:return self.fail('Sala não encontrada.',404)
@@ -121,6 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                     if n in p['marks']:p['marks'].remove(n)
                     else:p['marks'].append(n)
                 else:
+                    if b.get('mode')!=r['mode']:return self.fail('A etapa mudou; confira a modalidade atual.')
                     if not valid(p['card'],r['drawn'],p['marks'],r['mode']):return self.fail('Ainda não há um padrão completo com números marcados.')
                     if not any(c['id']==p['id'] for c in r['claims']):r['claims'].append({'id':p['id'],'name':p['name']})
                     r['status']='checking'
@@ -128,18 +129,12 @@ class Handler(BaseHTTPRequestHandler):
             if not host:return self.fail('Somente o apresentador pode executar essa ação.',403)
             if action=='start':
                 if r['status']!='waiting':return self.fail('A rodada já foi iniciada ou encerrada.')
-                mode=b.get('mode',r['mode'])
-                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
-                r['mode']=mode
+                r['mode']='cantos';r['stage_results']=[];r['winner']=None
                 r['status']='playing'
             elif action=='mode':
-                if r['status']!='waiting':return self.fail('Altere a modalidade antes de iniciar a rodada.')
-                mode=b.get('mode')
-                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
-                r['mode']=mode
+                return self.fail('A ordem das etapas é fixa: quatro cantos, linha/coluna/diagonal e cartela cheia.')
             elif action=='finish':
-                if r['status'] not in ('playing','checking'):return self.fail('Não há rodada em andamento.')
-                r['status']='finished';r['claims']=[]
+                return self.fail('A rodada termina somente após a confirmação da cartela cheia.')
             elif action=='draw':
                 if r['status']!='playing':return self.fail('Sorteio pausado ou encerrado.')
                 if not r['players']:return self.fail('Aguarde pelo menos um participante para sortear.')
@@ -150,14 +145,20 @@ class Handler(BaseHTTPRequestHandler):
                 if r['status']!='checking':return self.fail('Nenhum bingo para conferir.')
                 winners=[c for c in r['claims'] if any(p['id']==c['id'] and valid(p['card'],r['drawn'],p['marks'],r['mode']) for p in r['players'].values())]
                 if not winners:return self.fail('Nenhuma cartela válida; retome a rodada.')
-                r['winner']=winners;r['status']='finished'
+                completed=r['mode']
+                if completed not in STAGES:return self.fail('Crie uma sala nova para usar o formato de três etapas.')
+                r.setdefault('stage_results',[]).append({'mode':completed,'winners':winners,'draw_count':len(r['drawn'])})
+                r['claims']=[]
+                if completed=='cheia':
+                    r['winner']=winners;r['status']='finished'
+                else:
+                    r['mode']=STAGES[STAGES.index(completed)+1];r['winner']=None;r['status']='playing'
             elif action=='resume':
                 if r['status']!='checking':return self.fail('Não há conferência pendente.')
                 r['claims']=[];r['status']='playing'
             elif action=='reset':
-                mode=b.get('mode',r['mode'])
-                if mode not in ('linha','cantos','diagonal','cheia'):return self.fail('Modalidade inválida')
-                r.update(mode=mode,status='waiting',drawn=[],claims=[],winner=None,round=r['round']+1)
+                if r['status']!='finished' or r['mode']!='cheia' or not r['winner']:return self.fail('A próxima rodada só pode começar após a cartela cheia confirmada.')
+                r.update(mode='cantos',status='waiting',drawn=[],claims=[],winner=None,stage_results=[],round=r['round']+1)
                 used=set()
                 for p in r['players'].values():
                     card=newcard()
