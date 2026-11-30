@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
             if action=='join':
                 if key in r['players']:return self.reply(200,{'key':key,'state':snapshot(r,r['players'][key])})
                 join_id=b.get('join_id','')
-                if join_id and (not isinstance(join_id,str) or not re.fullmatch(r'[a-f0-9]{48}',join_id)):return self.fail('Identificador de entrada inválido.')
+                if not isinstance(join_id,str) or (join_id and not re.fullmatch(r'[a-f0-9]{48}',join_id)):return self.fail('Identificador de entrada inválido.')
                 if join_id:
                     for existing_key, existing in r['players'].items():
                         if secrets.compare_digest(existing.get('join_id',''),join_id):
