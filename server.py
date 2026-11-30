@@ -35,9 +35,12 @@ def patterns(mode):
 def valid(card, drawn, marks, mode):
     return any(all(card[i]==0 or (card[i] in drawn and card[i] in marks) for i in p) for p in patterns(mode))
 def snapshot(r,p=None,host=False):
-    s={k:r[k] for k in ('code','name','mode','status','drawn','round','winner')};s['bingo_alert']=copy.deepcopy(r.get('bingo_alert'));s['stage_results']=copy.deepcopy(r.get('stage_results',[]));s['stage']=STAGES.index(r['mode'])+1 if r['mode'] in STAGES else 1;s['count']=len(r['players']);s['claims']=[{'name':c['name'],'id':c['id']} for c in r['claims']];
+    s={k:r[k] for k in ('code','name','mode','status','drawn','round','winner')};s['bingo_alert']=copy.deepcopy(r.get('bingo_alert'));s['claim_result']=copy.deepcopy(r.get('claim_result'));s['stage_results']=copy.deepcopy(r.get('stage_results',[]));s['stage']=STAGES.index(r['mode'])+1 if r['mode'] in STAGES else 1;s['count']=len(r['players']);s['claims']=[{'name':c['name'],'id':c['id']} for c in r['claims']];
     if p: s['player']={'name':p['name'],'id':p['id'],'card':p['card'],'marks':p['marks']}
-    if host: s['players']=[{'name':p['name'],'id':p['id']} for p in r['players'].values()]
+    if host:
+        s['players']=[{'name':p['name'],'id':p['id']} for p in r['players'].values()]
+        for claim in s['claims']:
+            claim['valid']=any(p['id']==claim['id'] and valid(p['card'],r['drawn'],p['marks'],r['mode']) for p in r['players'].values())
     return s
 
 def lan_ip():
@@ -148,8 +151,11 @@ class Handler(BaseHTTPRequestHandler):
                     else:p['marks'].append(n)
                 else:
                     if b.get('mode')!=r['mode']:return self.fail('A etapa mudou; confira a modalidade atual.')
-                    if not valid(p['card'],r['drawn'],p['marks'],r['mode']):return self.fail('Ainda não há um padrão completo com números marcados.')
                     if not any(c['id']==p['id'] for c in r['claims']):
+                        now=int(time.time()*1000)
+                        if not valid(p['card'],r['drawn'],p['marks'],r['mode']) and now-p.get('last_false_claim',0)<8000:return self.fail('Espere alguns segundos antes de chamar bingo novamente.')
+                        if not valid(p['card'],r['drawn'],p['marks'],r['mode']):p['last_false_claim']=now
+                        r['claim_result']=None
                         r['claims'].append({'id':p['id'],'name':p['name']})
                         r['bingo_alert']={'id':secrets.token_hex(12),'at':int(time.time()*1000),'name':p['name'],'round':r['round'],'mode':r['mode']}
                     r['status']='checking'
@@ -168,11 +174,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not r['players']:return self.fail('Aguarde pelo menos um participante para sortear.')
                 remaining=list(set(range(1,76))-set(r['drawn']))
                 if not remaining:return self.fail('Todas as bolas já foram sorteadas.')
+                r['claim_result']=None
                 r['drawn'].append(RNG.choice(remaining))
             elif action=='confirm':
                 if r['status']!='checking':return self.fail('Nenhum bingo para conferir.')
                 winners=[c for c in r['claims'] if any(p['id']==c['id'] and valid(p['card'],r['drawn'],p['marks'],r['mode']) for p in r['players'].values())]
-                if not winners:return self.fail('Nenhuma cartela válida; retome a rodada.')
+                winner_ids={w['id'] for w in winners}
+                rejected=[c['name'] for c in r['claims'] if c['id'] not in winner_ids]
+                r['claim_result']={'rejected':rejected,'round':r['round'],'mode':r['mode']} if rejected else None
+                if not winners:
+                    r['claims']=[];r['status']='playing'
+                    return self.reply(200,snapshot(r,host=True))
                 completed=r['mode']
                 if completed not in STAGES:return self.fail('Crie uma sala nova para usar o formato de três etapas.')
                 r.setdefault('stage_results',[]).append({'mode':completed,'winners':winners,'draw_count':len(r['drawn'])})
@@ -183,10 +195,12 @@ class Handler(BaseHTTPRequestHandler):
                     r['mode']=STAGES[STAGES.index(completed)+1];r['winner']=None;r['status']='playing'
             elif action=='resume':
                 if r['status']!='checking':return self.fail('Não há conferência pendente.')
+                rejected=[c['name'] for c in r['claims'] if not any(p['id']==c['id'] and valid(p['card'],r['drawn'],p['marks'],r['mode']) for p in r['players'].values())]
+                r['claim_result']={'rejected':rejected,'round':r['round'],'mode':r['mode']} if rejected else None
                 r['claims']=[];r['status']='playing'
             elif action=='reset':
                 if r['status']!='finished' or r['mode']!='cheia' or not r['winner']:return self.fail('A próxima rodada só pode começar após a cartela cheia confirmada.')
-                r.update(mode='cantos',status='waiting',drawn=[],claims=[],winner=None,stage_results=[],round=r['round']+1)
+                r.update(mode='cantos',status='waiting',drawn=[],claims=[],winner=None,stage_results=[],claim_result=None,round=r['round']+1)
                 used=used_cards(r)
                 for p in r['players'].values():
                     card=unique_card(used);p.update(card=card,marks=[])
