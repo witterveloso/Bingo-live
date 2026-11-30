@@ -1,6 +1,8 @@
 import json
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 import server
@@ -73,6 +75,44 @@ class ContinuousBingoTest(unittest.TestCase):
         self.assertEqual(result['drawn'],[])
         self.assertEqual(result['stage_results'],[])
         self.assertEqual(server.ROOMS[room]['players'][key]['marks'],[])
+
+    def test_unique_cards_shared_link_concurrent(self):
+        h = self.post('create', name='Grupo')
+        room, host = h['state']['code'], h['key']
+        def join(i):
+            return self.post('join', room=room, name='Participante %d' % i, join_id=('%048x' % (i+1)))
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            players=list(pool.map(join,range(200)))
+        cards=[tuple(p['state']['player']['card']) for p in players]
+        self.assertEqual(len(set(cards)),200)
+        self.assertEqual(len({p['key'] for p in players}),200)
+        self.assertEqual(len({p['state']['player']['id'] for p in players}),200)
+        for card in cards:
+            self.assertEqual(card[12],0)
+            self.assertEqual(len(set(card)),25)
+            for i,n in enumerate(card):
+                if i!=12:self.assertTrue(1+15*(i%5)<=n<=15*(i%5+1))
+        # Same browser retry, even at room capacity, recovers the original card.
+        repeat=join(0)
+        self.assertEqual(repeat['key'],players[0]['key'])
+        self.assertEqual(tuple(repeat['state']['player']['card']),cards[0])
+        self.post('join', expected=400, room=room,name='Extra')
+        # Simulate completed final stage, independently of gameplay tests.
+        r=server.ROOMS[room];r.update(status='finished',mode='cheia',winner=[{'id':'test','name':'test'}])
+        self.post('reset',room=room,key=host)
+        new_cards=[tuple(p['card']) for p in r['players'].values()]
+        self.assertEqual(len(set(new_cards)),200)
+        self.assertTrue(set(cards).isdisjoint(new_cards))
+
+    def test_collision_retries_and_fails_closed(self):
+        old=server.newcard()
+        fresh=server.newcard()
+        while fresh==old:fresh=server.newcard()
+        with patch.object(server,'newcard',side_effect=[old,fresh]):
+            self.assertEqual(server.unique_card({tuple(old)}),fresh)
+        with patch.object(server,'newcard',return_value=old):
+            with self.assertRaises(RuntimeError):
+                server.unique_card({tuple(old)})
 
 if __name__=='__main__':
     unittest.main()
