@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: bingo-live
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.12
+      - key: REQUIRE_DATABASE
+        value: '1'
+      - key: DATABASE_URL
+        sync: false
