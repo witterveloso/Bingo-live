@@ -10,8 +10,24 @@ STAGES=('cantos','linha','cheia')
 
 def token(): return secrets.token_urlsafe(24)
 def newcard():
-    cols=[sorted(RNG.sample(range(1+15*i,16+15*i),5)) for i in range(5)]
-    card=[cols[c][r] for r in range(5) for c in range(5)]; card[12]=0; return card
+    cols=[sorted(RNG.sample(range(1+15*i,16+15*i),4 if i==2 else 5)) for i in range(5)]
+    cols[2].insert(2,0)
+    return [cols[c][r] for r in range(5) for c in range(5)]
+
+def unique_card(used):
+    # Fail closed: never issue a duplicate, even if random generation fails.
+    for _ in range(128):
+        card=newcard(); signature=tuple(card)
+        if signature not in used:
+            used.add(signature)
+            return card
+    raise RuntimeError('Could not allocate unique bingo card')
+
+def used_cards(r):
+    # Retain the room's issued cards across all rounds; include legacy room cards.
+    used={tuple(c) for c in r.get('issued_cards',[])}
+    used.update(tuple(p['card']) for p in r['players'].values())
+    return used
 
 def patterns(mode):
     rows=[list(range(r*5,r*5+5)) for r in range(5)]; cols=[list(range(c,25,5)) for c in range(5)]
@@ -95,20 +111,30 @@ class Handler(BaseHTTPRequestHandler):
                 while True:
                     code=''.join(RNG.choices('ABCDEFGHJKLMNPQRSTUVWXYZ23456789',k=6))
                     if code not in ROOMS:break
-                r={'code':code,'name':name,'mode':mode,'status':'waiting','drawn':[],'round':1,'winner':None,'stage_results':[],'claims':[],'players':{},'host':token()};self._changed=code;ROOMS[code]=r
+                r={'code':code,'name':name,'mode':mode,'status':'waiting','drawn':[],'round':1,'winner':None,'stage_results':[],'claims':[],'players':{},'issued_cards':[],'host':token()};self._changed=code;ROOMS[code]=r
                 return self.reply(200,{'key':r['host'],'state':snapshot(r,host=True)})
             r=ROOMS.get(str(b.get('room','')).upper())
             if not r:return self.fail('Sala não encontrada.',404)
             self._changed=r['code'];self._before=copy.deepcopy(r)
             if action=='join':
                 if key in r['players']:return self.reply(200,{'key':key,'state':snapshot(r,r['players'][key])})
+                join_id=b.get('join_id','')
+                if join_id and (not isinstance(join_id,str) or not re.fullmatch(r'[a-f0-9]{48}',join_id)):return self.fail('Identificador de entrada inválido.')
+                if join_id:
+                    for existing_key, existing in r['players'].items():
+                        if secrets.compare_digest(existing.get('join_id',''),join_id):
+                            return self.reply(200,{'key':existing_key,'state':snapshot(r,existing)})
                 if r['status']!='waiting' and not (r['status']=='playing' and not r['drawn']):return self.fail('Aguarde a próxima rodada para entrar.')
                 if len(r['players'])>=200:return self.fail('Sala cheia.')
                 name=str(b.get('name','')).strip()[:40]
                 if not name:return self.fail('Informe seu nome.')
-                card=newcard(); used={tuple(p['card']) for p in r['players'].values()}
-                while tuple(card) in used:card=newcard()
-                key=token(); p={'name':name,'id':secrets.token_hex(4).upper(),'card':card,'marks':[]};r['players'][key]=p
+                used=used_cards(r);card=unique_card(used)
+                key=token()
+                while key in r['players'] or key==r['host']:key=token()
+                ids={p['id'] for p in r['players'].values()};card_id=secrets.token_hex(8).upper()
+                while card_id in ids:card_id=secrets.token_hex(8).upper()
+                p={'name':name,'id':card_id,'card':card,'marks':[],'join_id':join_id};r['players'][key]=p
+                r['issued_cards']=[list(c) for c in used]
                 return self.reply(200,{'key':key,'state':snapshot(r,p)})
             p=r['players'].get(key); host=secrets.compare_digest(key,r['host'])
             if action in ('mark','claim'):
@@ -161,11 +187,10 @@ class Handler(BaseHTTPRequestHandler):
             elif action=='reset':
                 if r['status']!='finished' or r['mode']!='cheia' or not r['winner']:return self.fail('A próxima rodada só pode começar após a cartela cheia confirmada.')
                 r.update(mode='cantos',status='waiting',drawn=[],claims=[],winner=None,stage_results=[],round=r['round']+1)
-                used=set()
+                used=used_cards(r)
                 for p in r['players'].values():
-                    card=newcard()
-                    while tuple(card) in used:card=newcard()
-                    used.add(tuple(card));p.update(card=card,marks=[])
+                    card=unique_card(used);p.update(card=card,marks=[])
+                r['issued_cards']=[list(c) for c in used]
             else:return self.fail('Ação desconhecida',404)
             return self.reply(200,snapshot(r,host=True))
 
