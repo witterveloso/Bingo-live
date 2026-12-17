@@ -19,6 +19,10 @@
       {
         "name": "ROOMS",
         "class_name": "BingoRoom"
+      },
+      {
+        "name": "LIMITER",
+        "class_name": "CreateLimiter"
       }
     ]
   },
@@ -27,6 +31,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "BingoRoom"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "CreateLimiter"
       ]
     }
   ]
