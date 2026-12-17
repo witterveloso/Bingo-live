@@ -1,48 +1,51 @@
-# Bingo Live — beta cloud 0.2
+# Cartela Cheia: Chama a Boa!
 
-Bingo recreativo de 75 bolas, sem apostas, venda de cartelas ou prêmios de valor econômico. Um apresentador, telão e cartelas digitais individuais. O backend Python é autoritativo; o navegador consulta o estado a cada segundo.
+Jogo de cartelas ao vivo, de caráter recreativo, sem apostas e sem prêmios em dinheiro. Um apresentador cria a sala, mostra o QR Code no telão e cada convidado recebe uma cartela digital no celular, sem instalar aplicativo.
 
-## Teste local
+## Como o jogo funciona
 
-Requisitos: Python 3.12 recomendado. Execute na raiz:
+- 75 bolas, cartela 5x5 com o centro livre.
+- Cada rodada tem três etapas fixas: quatro cantos, depois linha, coluna ou diagonal, depois cartela cheia.
+- O jogador marca os números na própria cartela. Quem decide se o bingo vale é o servidor, e o apresentador confirma.
+- Bingo falso é permitido por diversão, com espera de 8 segundos antes de chamar de novo.
+- Cada jogador recebe uma cartela diferente, também entre rodadas da mesma sala. Até 200 jogadores por sala.
+- Dá para entrar enquanto a rodada não sortear a primeira bola. Depois disso, a entrada fica para a próxima rodada.
+- Narração dos números em português do Brasil, telão e alerta sonoro de bingo.
+
+## Estrutura
+
+Tudo roda no Cloudflare:
+
+- `index.html`: a página inteira (início, painel do apresentador, telão e cartela do jogador).
+- `cloudflare/engine.js`: as regras do jogo, sem depender do Cloudflare. É o único lugar das regras.
+- `cloudflare/worker.js`: o Worker com as rotas `/api/*`, uma sala por Durable Object (SQLite) e WebSocket para atualizar os celulares ao vivo. Se o WebSocket cair, a página consulta o estado a cada 3 segundos.
+- `cloudflare/engine.test.js`: testes automáticos das regras.
+
+O GitHub Pages serve só arquivos estáticos e não roda o jogo. A página de vendas pode ficar no Pages; as salas precisam do Worker.
+
+## Proteções
+
+- **Salas paradas são apagadas:** uma sala sem nenhuma ação por 48 horas é apagada sozinha, com os nomes e cartelas dos jogadores.
+- **Limite de criação:** cada acesso (IP) cria no máximo 20 salas por hora. O IP não é guardado em texto, só um hash dele.
+- **Painel em outro aparelho:** no painel do apresentador, "Abrir o painel em outro aparelho" copia um link com a chave da sala. Quem abre o link controla a sala, então ele não deve ir para os jogadores.
+- Os dados de cada jogador (nome e cartela) só aparecem para ele e para o apresentador.
+
+## Testar e publicar
+
+Requisitos: Node.js 20 ou mais novo e uma conta no Cloudflare.
 
 ```sh
-python -m pip install -r requirements.txt
-python server.py
+npm install
+npm test            # testes das regras
+npx wrangler dev    # roda localmente em http://localhost:8787
+npx wrangler login  # uma vez, para ligar a sua conta
+npm run deploy      # publica no Cloudflare
 ```
 
-Acesse http://localhost:8080. Para outros celulares na mesma rede, use o link LAN mostrado no painel. Em modo local, o estado é persistido em SQLite (`bingo.sqlite3`, ignorado pelo Git). Para executar o teste automatizado: `python -m unittest discover -s tests -v`.
+O nome do Worker continua `bingo-live` no `wrangler.jsonc` para não mudar o endereço já publicado. A migração `v2` cria o limitador de salas na próxima publicação.
 
-## Publicar no GitHub
+## Limites conhecidos
 
-Crie um repositório privado chamado `bingo-live` em https://github.com/new. Envie o conteúdo desta pasta, incluindo os arquivos ocultos `.gitignore`, `.env.example` e `.github/workflows/test.yml`, na raiz. Não envie banco local, `.env` ou senhas. Alternativamente, após autenticar `gh` na sua máquina:
-
-```sh
-git init -b main
-git add .
-git commit -m "Bingo Live beta cloud"
-gh repo create bingo-live --private --source=. --remote=origin --push
-```
-
-## Supabase
-
-1. Crie um projeto em https://supabase.com/dashboard. Selecione uma região próxima da audiência quando disponível.
-2. No SQL Editor, execute o conteúdo de `supabase/migrations/202611300001_rooms.sql`.
-3. Em Connect, copie a string PostgreSQL do **Session pooler** (porta 5432, compatível com IPv4). Inclua a senha do banco, codificada para URL se necessário, e `sslmode=require` (preferencialmente configure verificação de certificado para produção).
-4. Guarde a string como segredo `DATABASE_URL` no Render. Não cole a senha em chats, no GitHub ou no navegador do jogador. O SQL mantém a tabela em schema privado, com RLS sem políticas públicas; o backend usa a conexão proprietária somente no servidor.
-
-## Render
-
-1. Em https://dashboard.render.com, conecte o GitHub e selecione **New → Blueprint**, repositório `bingo-live`.
-2. O `render.yaml` configura um Web Service Python em plano gratuito de teste, com `pip install -r requirements.txt`, `python server.py`, health check `/healthz` e `REQUIRE_DATABASE=1`.
-3. Preencha `DATABASE_URL` quando solicitado e aplique o Blueprint. O servidor recusará iniciar sem o banco configurado; não há fallback silencioso em nuvem.
-4. Após o deploy, acesse a URL atribuída pelo Render. Verifique `/healthz`, crie uma sala, entre por dois celulares, sorteie, confira bingo e teste recuperação após reinício.
-
-## Arquitetura e limites
-
-- Uma instância de aplicação, sem autoscaling nem múltiplos processos. Estado carregado ao iniciar e gravado antes de confirmar cada alteração. Não faça deploy durante partidas: instâncias sobrepostas podem causar perda de atualização.
-- Sala, cartelas, marcações, sorteios e tokens privados persistidos no banco. Chaves de acesso não são enviadas no URL da consulta de estado. Não há autenticação de contas comerciais nem gestão de licenças.
-- O esquema usa um snapshot JSON por sala, suficiente para um piloto; evoluir para transações por sala com concorrência multi-instância antes de escalar.
-- Limites internos: 100 salas e 200 participantes por sala, sem teste de carga. Não são capacidade garantida. Plano gratuito do Render pode suspender por inatividade. Para eventos comerciais, avaliar plano sempre ativo e testes de carga, segurança, expiração de salas e proteção contra abuso. Definir retenção e exclusão de dados antes de abertura pública ampla.
-- Teste local automatizado usa SQLite: cartelas únicas, autorização, sorteio sem repetição, marcação, recuperação após reinício, conferência e reset. PostgreSQL remoto, navegadores físicos e infraestrutura pública ainda não testados.
-- O uso com prêmios econômicos, arrecadação ou apostas não faz parte deste produto; exige análise jurídica específica.
+- Os testes automáticos cobrem as regras. O Worker em si ainda não tem teste automático, e falta um teste com celulares reais e uma sala com 200 jogadores.
+- Não há contas, planos nem pagamento (fase 2 do plano de venda).
+- O uso com prêmios em dinheiro, arrecadação ou apostas não faz parte deste produto e exige análise jurídica específica.

@@ -1,5 +1,11 @@
 // Shared rules for the Cloudflare room engine. No client-side authority.
 const STAGES=["cantos","linha","cheia"];
+// Uma sala sem nenhuma ação por este tempo é apagada sozinha (dados dos jogadores incluídos).
+export const ROOM_TTL_MS=48*60*60*1000;
+// Quantas salas um mesmo acesso (IP) pode criar dentro da janela.
+export const CREATE_LIMIT={max:20,windowMs:60*60*1000};
+// Janela deslizante: devolve se a nova criação cabe e a lista de horários que deve ficar guardada.
+export function allowHit(times,now,max=CREATE_LIMIT.max,windowMs=CREATE_LIMIT.windowMs){const recent=(Array.isArray(times)?times:[]).filter(t=>Number.isFinite(t)&&t<=now&&now-t<windowMs).sort((a,b)=>a-b);if(recent.length>=max)return {ok:false,times:recent,retryAfter:Math.max(1,Math.ceil((recent[0]+windowMs-now)/1000))};recent.push(now);return {ok:true,times:recent}}
 export class GameError extends Error{constructor(message,status=400){super(message);this.status=status}}
 const check=(ok,msg,status)=>{if(!ok)throw new GameError(msg,status)};
 export const hex=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>b.toString(16).padStart(2,"0")).join("");
